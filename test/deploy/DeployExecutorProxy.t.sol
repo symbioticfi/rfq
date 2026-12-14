@@ -12,75 +12,74 @@ import {Test} from "forge-std/Test.sol";
 contract DeployExecutorProxyTest is Test {
     address internal reactor = makeAddr("reactor");
     address internal deployer = makeAddr("deployer");
-    address internal caller = makeAddr("caller");
+    address internal keeper = makeAddr("keeper");
 
-    function testDeployExecutorProxyAssignsDeployerAsOwnerAndProxyAdminOwner() public {
+    function testDeployExecutorProxyAssignsKeeperAsSoleCallerAndBothOwners() public {
         Executor implementation = new Executor(reactor);
-        DeployExecutorProxyHarness harness = new DeployExecutorProxyHarness(deployer);
+        DeployExecutorProxyScript script = new DeployExecutorProxyHarness(deployer);
 
-        DeployExecutorProxyScript.DeploymentData memory data = harness.run(address(implementation), caller);
+        DeployExecutorProxyScript.DeploymentData memory data = script.run(address(implementation), keeper);
 
         assertEq(data.implementation, address(implementation));
         assertEq(data.deployer, deployer);
-        assertEq(data.executor.owner(), deployer);
-        assertEq(data.executor.callers(0), caller);
-        assertEq(ProxyAdmin(data.proxyAdmin).owner(), deployer);
+        assertEq(data.keeper, keeper);
+        vm.expectRevert();
+        data.executor.callers(1);
+        assertEq(data.executor.owner(), keeper);
+        assertEq(data.executor.callers(0), keeper);
+        assertEq(ProxyAdmin(data.proxyAdmin).owner(), keeper);
 
         address[] memory callers = new address[](1);
-        callers[0] = caller;
+        callers[0] = keeper;
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         data.executor.initialize(deployer, callers);
     }
 
     function testMainnetEntrypointRequiresChainId1AndReusesMainnetImplementation() public {
-        DeployExecutorProxyHarness harness = new DeployExecutorProxyHarness(deployer);
+        DeployExecutorProxyScript script = new DeployExecutorProxyHarness(deployer);
 
         vm.chainId(11_155_111);
         vm.expectRevert(DeployExecutorProxyScript.WrongChain.selector);
-        harness.run(caller);
+        script.run(keeper);
 
         vm.chainId(1);
         Executor impl = new Executor(reactor);
-        vm.etch(harness.MAINNET_IMPLEMENTATION(), address(impl).code);
+        vm.etch(script.MAINNET_IMPLEMENTATION(), address(impl).code);
 
-        DeployExecutorProxyScript.DeploymentData memory data = harness.run(caller);
-        assertEq(data.implementation, harness.MAINNET_IMPLEMENTATION());
-        assertEq(data.executor.owner(), deployer);
-        assertEq(data.executor.callers(0), caller);
-        assertEq(ProxyAdmin(data.proxyAdmin).owner(), deployer);
+        DeployExecutorProxyScript.DeploymentData memory data = script.run(keeper);
+        assertEq(data.implementation, script.MAINNET_IMPLEMENTATION());
+        assertEq(data.executor.owner(), keeper);
+        assertEq(data.executor.callers(0), keeper);
+        assertEq(ProxyAdmin(data.proxyAdmin).owner(), keeper);
     }
 
     function testRejectsInvalidInputs() public {
         Executor implementation = new Executor(reactor);
-        DeployExecutorProxyHarness harness = new DeployExecutorProxyHarness(deployer);
+        DeployExecutorProxyScript script = new DeployExecutorProxyHarness(deployer);
 
         vm.expectRevert(DeployExecutorProxyScript.InvalidAddress.selector);
-        harness.run(address(0), caller);
+        script.run(address(0), keeper);
 
         vm.expectRevert(DeployExecutorProxyScript.InvalidAddress.selector);
-        harness.run(address(implementation), address(0));
+        script.run(address(implementation), address(0));
 
         vm.expectRevert(DeployExecutorProxyScript.InvalidImplementation.selector);
-        harness.run(makeAddr("eoa"), caller);
+        script.run(makeAddr("eoa"), keeper);
 
-        DeployExecutorProxyHarness defaultSenderHarness = new DeployExecutorProxyHarness(DEFAULT_SENDER);
+        script = new DeployExecutorProxyHarness(DEFAULT_SENDER);
         vm.expectRevert(DeployExecutorProxyScript.InvalidDeployer.selector);
-        defaultSenderHarness.run(address(implementation), caller);
+        script.run(address(implementation), keeper);
     }
 }
 
 contract DeployExecutorProxyHarness is DeployExecutorProxyScript {
     address internal immutable TEST_DEPLOYER;
 
-    constructor(address deployer_) {
-        TEST_DEPLOYER = deployer_;
+    constructor(address deployer) {
+        TEST_DEPLOYER = deployer;
     }
 
-    function _startBroadcast() internal override {}
-
-    function _stopBroadcast() internal override {}
-
-    function _broadcastSender() internal view override returns (address) {
-        return TEST_DEPLOYER;
+    function _startBroadcast() internal override {
+        vm.startBroadcast(TEST_DEPLOYER);
     }
 }

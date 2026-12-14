@@ -10,7 +10,7 @@ import {Executor} from "../src/Executor.sol";
 
 /// @title DeployExecutorProxyScript
 /// @notice Deploys a TransparentUpgradeableProxy for an existing Executor implementation,
-///         assigning both Executor ownership and ProxyAdmin ownership to the broadcasting deployer.
+///         using the RFQ keeper as the sole caller, Executor owner and ProxyAdmin owner.
 contract DeployExecutorProxyScript is Script {
     address public constant MAINNET_IMPLEMENTATION = 0xcbB2306faA91135a48AFb589Ed9A1795bc593F7D;
     bytes32 internal constant IMPLEMENTATION_SLOT = 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
@@ -26,33 +26,31 @@ contract DeployExecutorProxyScript is Script {
         address implementation;
         address proxyAdmin;
         address deployer;
-        address caller;
+        address keeper;
     }
 
     /// @notice Deploy an Executor proxy on Ethereum mainnet using the shared mainnet implementation.
-    ///         Both Executor owner and ProxyAdmin owner are set to the broadcasting deployer.
-    function run(address caller) public returns (DeploymentData memory data) {
+    function run(address keeper) public returns (DeploymentData memory data) {
         if (block.chainid != 1) revert WrongChain();
-        data = run(MAINNET_IMPLEMENTATION, caller);
+        data = run(MAINNET_IMPLEMENTATION, keeper);
     }
 
     /// @notice Deploy an Executor proxy for an existing implementation.
-    ///         Both Executor owner and ProxyAdmin owner are set to the broadcasting deployer.
-    function run(address implementation, address caller) public returns (DeploymentData memory data) {
-        if (implementation == address(0) || caller == address(0)) revert InvalidAddress();
+    function run(address implementation, address keeper) public returns (DeploymentData memory data) {
+        if (implementation == address(0) || keeper == address(0)) revert InvalidAddress();
         if (implementation.code.length == 0) revert InvalidImplementation();
 
         address[] memory callers = new address[](1);
-        callers[0] = caller;
+        callers[0] = keeper;
 
         _startBroadcast();
-        address deployer = _broadcastSender();
+        (, address deployer,) = vm.readCallers();
         if (deployer == address(0) || deployer == DEFAULT_SENDER) revert InvalidDeployer();
 
         TransparentUpgradeableProxy proxy = new TransparentUpgradeableProxy(
-            implementation, deployer, abi.encodeCall(Executor.initialize, (deployer, callers))
+            implementation, keeper, abi.encodeCall(Executor.initialize, (keeper, callers))
         );
-        _stopBroadcast();
+        vm.stopBroadcast();
 
         address proxyAdmin = address(uint160(uint256(vm.load(address(proxy), ADMIN_SLOT))));
         address storedImplementation = address(uint160(uint256(vm.load(address(proxy), IMPLEMENTATION_SLOT))));
@@ -62,31 +60,23 @@ contract DeployExecutorProxyScript is Script {
             implementation: implementation,
             proxyAdmin: proxyAdmin,
             deployer: deployer,
-            caller: caller
+            keeper: keeper
         });
 
         assert(storedImplementation == implementation);
-        assert(data.executor.owner() == deployer);
-        assert(data.executor.callers(0) == caller);
-        assert(ProxyAdmin(proxyAdmin).owner() == deployer);
+        assert(data.executor.owner() == keeper);
+        assert(data.executor.callers(0) == keeper);
+        assert(ProxyAdmin(proxyAdmin).owner() == keeper);
 
         console2.log("Deployed RFQ Executor Proxy");
         console2.log("  executor:        ", address(data.executor));
         console2.log("  implementation:  ", data.implementation);
         console2.log("  proxyAdmin:      ", data.proxyAdmin);
-        console2.log("  owner/admin:     ", data.deployer);
-        console2.log("  caller:          ", data.caller);
+        console2.log("  deployer:        ", data.deployer);
+        console2.log("  keeper:          ", data.keeper);
     }
 
     function _startBroadcast() internal virtual {
         vm.startBroadcast();
-    }
-
-    function _stopBroadcast() internal virtual {
-        vm.stopBroadcast();
-    }
-
-    function _broadcastSender() internal view virtual returns (address sender_) {
-        (, sender_,) = vm.readCallers();
     }
 }
