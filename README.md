@@ -4,6 +4,7 @@ This directory contains the core RFQ settlement contracts used by the Symbiotic 
 
 - `Reactor.sol` validates the signed order, pulls approved input from the swapper into factory-registered LiquidLane adapters/connectors, and enforces output delivery.
 - `Executor.sol` is an example role-gated execution surface that calls the Reactor, runs a caller-supplied list of calls and approves output transfers back to the Reactor.
+- `PermitRelay.sol` lets a keeper apply an ERC-2612 permit and call its authorized Executor atomically.
 - `LiquidLaneLifiExecutor.sol` runs caller-supplied calls after receiving input, then fills and attests the LI.FI output mandate.
 - `LiquidLaneUniswapXExecutor.sol` runs caller-supplied calls after receiving input and authorizes the Reactor to settle outputs.
 - `SymbioticOevSolver.sol` liquidates Morpho positions using either its native Liquid Lane exit or signed calls, including Merkle recipes. Actual repayment and profit checks gate bid payment.
@@ -16,6 +17,7 @@ This directory contains the core RFQ settlement contracts used by the Symbiotic 
 
 - [Reactor.sol](src/Reactor.sol)
 - [Executor.sol](src/Executor.sol)
+- [PermitRelay.sol](src/PermitRelay.sol)
 - [LiquidLaneLifiExecutor.sol](src/lifi/LiquidLaneLifiExecutor.sol)
 - [LiquidLaneUniswapXExecutor.sol](src/uniswapx/LiquidLaneUniswapXExecutor.sol)
 
@@ -27,6 +29,16 @@ This directory contains the core RFQ settlement contracts used by the Symbiotic 
 4. `Reactor` validates signatures, checks each LiquidLane adapter against `LIQUID_LANE_ADAPTER_FACTORY`, consumes the request nonce, and transfers every input leg to its registered adapter or connector.
 5. `Executor.execute(...)` runs the supplied calls in order, including adapter swaps, recipe execution and any post-swap calls.
 6. `Reactor` enforces the requested outputs and emits the fill event used by the indexer.
+
+## ERC-2612 fills
+
+For a compatible input token, the swapper can sign a second typed message instead of sending an approval transaction. The token permit binds the swapper, Reactor spender, exact input amount, token nonce and request deadline. The Reactor request and protocol order signatures stay unchanged. The executor remains the order filler.
+
+1. Deploy `PermitRelay(keeper, executorProxy, reactor)` for each authorized keeper and executor pair. Verify the immutable getters and confirm that the executor uses this Reactor.
+2. As executor owner, add the relay to `Executor.setCallers`. This replaces the whole list, so retain the existing callers needed for ordinary fills. Granting a relay access gives its keeper the same execution authority as a direct caller.
+3. Configure the solver with the verified relay address before advertising permit support. Submit `fillWithPermit` using the original five fill arguments followed by the permit's `v`, `r` and `s`. Continue using `Executor.fill` for ordinary approvals. To retire a relay, disable permit quotes, drain in-flight orders and remove the relay from the caller list.
+
+A failed fill rolls back a permit applied in the same transaction. Anyone can submit the permit separately before expiry. The relay tolerates a failed permit only when the Reactor already has sufficient allowance. An allowance created separately can outlive the deadline, and the swapper can revoke it on the token.
 
 ## RecipeExecutor swaps
 
