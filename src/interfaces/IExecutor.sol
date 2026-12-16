@@ -35,6 +35,20 @@ interface IExecutor {
         bytes data;
     }
 
+    /**
+     * @notice Instruction to execute before the Reactor pulls any input.
+     * @param target Call target.
+     * @param value Native value forwarded from the executor balance.
+     * @param data Calldata forwarded to the target.
+     * @param allowFailure Whether to continue if the call reverts.
+     */
+    struct PreCall {
+        address target;
+        uint256 value;
+        bytes data;
+        bool allowFailure;
+    }
+
     /* EVENTS */
 
     /**
@@ -51,6 +65,12 @@ interface IExecutor {
      * @param initCallers Initial addresses allowed to call the fill entrypoints.
      */
     function initialize(address owner, address[] calldata initCallers) external;
+
+    /**
+     * @notice Returns the Reactor authorized to pull inputs and trigger execution callbacks.
+     * @return Reactor address.
+     */
+    function REACTOR() external view returns (address);
 
     /**
      * @notice Returns an allowed caller by index.
@@ -73,6 +93,31 @@ interface IExecutor {
         IReactor.SwapInput[] calldata swapInputs,
         IReactor.DiscountSwapInput[] calldata discountSwapInputs,
         bytes calldata executorData
+    ) external;
+
+    /**
+     * @notice Returns whether this executor implements fillWithPreCalls.
+     * @return True if pre-calls are supported.
+     */
+    function supportsPreCalls() external pure returns (bool);
+
+    /**
+     * @notice Runs caller-supplied calls in order before forwarding a fill into Reactor.
+     * @dev Only trusted callers may supply pre-calls. Return values are ignored.
+     * @param order Protocol-authorized order.
+     * @param protocolSignature Protocol signature over the order.
+     * @param swapInputs Permissioned adapter or connector inputs.
+     * @param discountSwapInputs Discount-backed adapter or connector inputs.
+     * @param executorData ABI-encoded Call[] to execute during the Reactor callback.
+     * @param preCalls Calls to execute before Reactor.fill.
+     */
+    function fillWithPreCalls(
+        IReactor.Order calldata order,
+        bytes calldata protocolSignature,
+        IReactor.SwapInput[] calldata swapInputs,
+        IReactor.DiscountSwapInput[] calldata discountSwapInputs,
+        bytes calldata executorData,
+        PreCall[] calldata preCalls
     ) external;
 
     /**

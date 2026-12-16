@@ -8,6 +8,7 @@ import {IReactor, NATIVE} from "./interfaces/IReactor.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {LowLevelCall} from "@openzeppelin/contracts/utils/LowLevelCall.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
@@ -22,8 +23,8 @@ contract Executor is Initializable, OwnableUpgradeable, IExecutor {
 
     /* IMMUTABLES */
 
-    /// @dev Reactor that is allowed to trigger execution callbacks.
-    address internal immutable REACTOR;
+    /// @inheritdoc IExecutor
+    address public immutable REACTOR;
 
     /* STATE VARIABLES */
 
@@ -55,6 +56,13 @@ contract Executor is Initializable, OwnableUpgradeable, IExecutor {
         _;
     }
 
+    /* EXTERNAL FUNCTIONS */
+
+    /// @inheritdoc IExecutor
+    function supportsPreCalls() external pure returns (bool) {
+        return true;
+    }
+
     /* PUBLIC FUNCTIONS (CALLER) */
 
     /// @inheritdoc IExecutor
@@ -65,6 +73,25 @@ contract Executor is Initializable, OwnableUpgradeable, IExecutor {
         IReactor.DiscountSwapInput[] calldata discountSwapInputs,
         bytes calldata executorData
     ) public onlyCaller {
+        IReactor(REACTOR).fill(order, protocolSignature, swapInputs, discountSwapInputs, executorData);
+    }
+
+    /// @inheritdoc IExecutor
+    function fillWithPreCalls(
+        IReactor.Order calldata order,
+        bytes calldata protocolSignature,
+        IReactor.SwapInput[] calldata swapInputs,
+        IReactor.DiscountSwapInput[] calldata discountSwapInputs,
+        bytes calldata executorData,
+        PreCall[] calldata preCalls
+    ) public onlyCaller {
+        for (uint256 i; i < preCalls.length; ++i) {
+            PreCall calldata preCall = preCalls[i];
+            if (!LowLevelCall.callNoReturn(preCall.target, preCall.value, preCall.data) && !preCall.allowFailure) {
+                LowLevelCall.bubbleRevert();
+            }
+        }
+
         IReactor(REACTOR).fill(order, protocolSignature, swapInputs, discountSwapInputs, executorData);
     }
 

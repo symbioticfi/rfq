@@ -4,7 +4,6 @@ This directory contains the core RFQ settlement contracts used by the Symbiotic 
 
 - `Reactor.sol` validates the signed order, pulls approved input from the swapper into factory-registered LiquidLane adapters/connectors, and enforces output delivery.
 - `Executor.sol` is an example role-gated execution surface that calls the Reactor, runs a caller-supplied list of calls and approves output transfers back to the Reactor.
-- `PermitRelay.sol` lets a keeper apply an ERC-2612 permit and call its authorized Executor atomically.
 - `LiquidLaneLifiExecutor.sol` runs caller-supplied calls after receiving input, then fills and attests the LI.FI output mandate.
 - `LiquidLaneUniswapXExecutor.sol` runs caller-supplied calls after receiving input and authorizes the Reactor to settle outputs.
 - `SymbioticOevSolver.sol` liquidates Morpho positions using either its native Liquid Lane exit or signed calls, including Merkle recipes. Actual repayment and profit checks gate bid payment.
@@ -17,7 +16,6 @@ This directory contains the core RFQ settlement contracts used by the Symbiotic 
 
 - [Reactor.sol](src/Reactor.sol)
 - [Executor.sol](src/Executor.sol)
-- [PermitRelay.sol](src/PermitRelay.sol)
 - [LiquidLaneLifiExecutor.sol](src/lifi/LiquidLaneLifiExecutor.sol)
 - [LiquidLaneUniswapXExecutor.sol](src/uniswapx/LiquidLaneUniswapXExecutor.sol)
 
@@ -30,15 +28,13 @@ This directory contains the core RFQ settlement contracts used by the Symbiotic 
 5. `Executor.execute(...)` runs the supplied calls in order, including adapter swaps, recipe execution and any post-swap calls.
 6. `Reactor` enforces the requested outputs and emits the fill event used by the indexer.
 
-## ERC-2612 fills
+## Optional calls before a fill
 
-For a compatible input token, the swapper can sign a second typed message instead of sending an approval transaction. The token permit binds the swapper, Reactor spender, exact input amount, token nonce and request deadline. The Reactor request and protocol order signatures stay unchanged. The executor remains the order filler.
+`Executor.fillWithPreCalls` takes the five `fill` arguments followed by `PreCall[]`. Each entry supplies a target, native value from the executor balance, calldata and `allowFailure`. The executor runs ordinary calls in order before `Reactor.fill`. It ignores return values, bubbles a required call's revert and continues after an optional call reverts. A failed fill rolls back all pre-calls. Only allowlist trusted keepers because they can call arbitrary targets with the executor's authority.
 
-1. Deploy `PermitRelay(keeper, executorProxy, reactor)` for each authorized keeper and executor pair. Verify the immutable getters and confirm that the executor uses this Reactor.
-2. As executor owner, add the relay to `Executor.setCallers`. This replaces the whole list, so retain the existing callers needed for ordinary fills. Granting a relay access gives its keeper the same execution authority as a direct caller.
-3. Configure the solver with the verified relay address before advertising permit support. Submit `fillWithPermit` using the original five fill arguments followed by the permit's `v`, `r` and `s`. Continue using `Executor.fill` for ordinary approvals. To retire a relay, disable permit quotes, drain in-flight orders and remove the relay from the caller list.
+For ERC-2612, the solver can supply one optional call to the input token's `permit` with the swapper, Reactor spender, exact input amount, order deadline and token signature. Anyone can submit a signed permit before expiry. If it was already submitted, the Reactor still requires sufficient allowance to transfer every leg. A separately created allowance can outlive the deadline.
 
-A failed fill rolls back a permit applied in the same transaction. Anyone can submit the permit separately before expiry. The relay tolerates a failed permit only when the Reactor already has sufficient allowance. An allowance created separately can outlive the deadline, and the swapper can revoke it on the token.
+Keep using `fill` for ordinary orders. Enable pre-calls only after checking `supportsPreCalls()` and verifying `REACTOR()` on the executor proxy. When upgrading a legacy native executor, include explicit adapter swap calls in `executorData` for both entrypoints. The upgrade preserves caller and owner storage.
 
 ## RecipeExecutor swaps
 

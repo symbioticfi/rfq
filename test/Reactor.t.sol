@@ -12,11 +12,9 @@ import {
 
 import {Executor} from "../src/Executor.sol";
 import {ExecutorCalls} from "./utils/ExecutorCalls.sol";
-import {PermitRelay} from "../src/PermitRelay.sol";
 import {Reactor} from "../src/Reactor.sol";
 import {IExecutor} from "../src/interfaces/IExecutor.sol";
 import {ILiquidLaneAdapter} from "../src/interfaces/ILiquidLaneAdapter.sol";
-import {IPermitRelay} from "../src/interfaces/IPermitRelay.sol";
 import {IReactor, NATIVE, ORDER_TYPEHASH, OUTPUT_TYPEHASH, REQUEST_TYPEHASH} from "../src/interfaces/IReactor.sol";
 
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
@@ -35,7 +33,6 @@ import {Test} from "forge-std/Test.sol";
 
 contract ReactorTest is Test {
     struct PermitFill {
-        PermitRelay relay;
         MockPermitToken token;
         IReactor.Order order;
         uint8 v;
@@ -1411,24 +1408,64 @@ contract ReactorTest is Test {
         assertEq(recipe.account().balance, 1 ether);
     }
 
-    function testPermitRelayRejectsZeroAddresses() public {
-        vm.expectRevert(IPermitRelay.ZeroAddress.selector);
-        new PermitRelay(address(0), address(executor), address(reactor));
-        vm.expectRevert(IPermitRelay.ZeroAddress.selector);
-        new PermitRelay(filler, address(0), address(reactor));
-        vm.expectRevert(IPermitRelay.ZeroAddress.selector);
-        new PermitRelay(filler, address(executor), address(0));
+    function testPreCallsAreOrderedBeforeFundingAndCallbackCalls() public {
+        assertTrue(executor.supportsPreCalls());
+        assertEq(executor.REACTOR(), address(reactor));
+        outputToken.mint(address(executor), 9 ether);
+        vm.deal(address(executor), 3 ether);
+
+        IExecutor.PreCall[] memory preCalls = new IExecutor.PreCall[](3);
+        preCalls[0] = IExecutor.PreCall(address(this), 1 ether, abi.encodeCall(this.checkStep, (1)), false);
+        preCalls[1] = IExecutor.PreCall(address(callTarget), 0, abi.encodeCall(MockCallTarget.revertAlways, ()), true);
+        preCalls[2] = IExecutor.PreCall(address(this), 2 ether, abi.encodeCall(this.checkStep, (2)), false);
+        IExecutor.Call[] memory calls = new IExecutor.Call[](1);
+        calls[0] = IExecutor.Call(address(this), 0, abi.encodeCall(this.checkStep, (3)));
+
+        vm.prank(filler);
+        _fillWithPreCalls(_recipeOrder(10 ether, 9 ether), preCalls, calls);
+        assertEq(callTarget.calls(), 3);
+        assertEq(outputToken.balanceOf(swapper), 9 ether);
     }
 
-    function testPermitRelayFillsBothLegsAndRejectsReplay() public {
+    function checkStep(uint256 step) external payable {
+        assertEq(msg.sender, address(executor));
+        assertEq(callTarget.calls(), step - 1);
+        assertEq(msg.value, step == 3 ? 0 : step * 1 ether);
+        assertEq(rwa.balanceOf(swapper), step == 3 ? 90 ether : 100 ether);
+        assertEq(rwa.balanceOf(vault0Account), step == 3 ? 10 ether : 0);
+        callTarget.record(step);
+    }
+
+    function testPreCallsRequireCallerBeforeAnyCall() public {
+        IExecutor.PreCall[] memory preCalls = new IExecutor.PreCall[](1);
+        preCalls[0] = IExecutor.PreCall(address(callTarget), 0, abi.encodeCall(MockCallTarget.revertAlways, ()), false);
+        vm.expectCall(address(callTarget), preCalls[0].data, 0);
+        vm.expectRevert(IExecutor.NotCaller.selector);
+        _fillWithPreCalls(_recipeOrder(10 ether, 9 ether), preCalls, new IExecutor.Call[](0));
+    }
+
+    function testRequiredPreCallBubblesRevertAndRollsBackEarlierCalls() public {
+        vm.deal(address(executor), 1 ether);
+        IExecutor.PreCall[] memory preCalls = new IExecutor.PreCall[](2);
+        preCalls[0] = IExecutor.PreCall(address(callTarget), 1 ether, abi.encodeCall(MockCallTarget.record, (1)), false);
+        preCalls[1] = IExecutor.PreCall(address(callTarget), 0, abi.encodeCall(MockCallTarget.revertAlways, ()), false);
+
+        vm.prank(filler);
+        vm.expectRevert("call failed");
+        _fillWithPreCalls(_recipeOrder(10 ether, 9 ether), preCalls, new IExecutor.Call[](0));
+        assertEq(callTarget.calls(), 0);
+        assertEq(address(executor).balance, 1 ether);
+        assertEq(rwa.balanceOf(swapper), 100 ether);
+    }
+
+    function testPermitPreCallFillsBothLegsAndRejectsReplay() public {
         PermitFill memory f = _permitFill();
-        assertEq(f.relay.CALLER(), filler);
-        assertEq(f.relay.EXECUTOR(), address(executor));
-        assertEq(f.relay.REACTOR(), address(reactor));
         assertEq(rwa.allowance(swapper, address(reactor)), 0);
         outputToken.mint(address(executor), 9 ether);
         vm.prank(filler);
         _fillWithPermit(f);
+        assertEq(adapter.swapCount(), 1);
+        assertEq(adapter.discountSwapCount(), 1);
         assertEq(rwa.balanceOf(vault0Account), 10 ether);
         assertEq(rwa.balanceOf(swapper), 0);
         assertEq(rwa.allowance(swapper, address(reactor)), 0);
@@ -1437,16 +1474,11 @@ contract ReactorTest is Test {
         assertTrue(reactor.isUsedNonce(swapper, f.order.request.nonce));
 
         vm.prank(filler);
-        vm.expectRevert(IPermitRelay.PermitFailed.selector);
-        _fillWithPermit(f);
-        vm.prank(swapper);
-        rwa.approve(address(reactor), 10 ether);
-        vm.prank(filler);
         vm.expectRevert(IReactor.NonceUsed.selector);
         _fillWithPermit(f);
     }
 
-    function testPermitRelayToleratesAlreadySubmittedPermit() public {
+    function testPermitPreCallToleratesAlreadySubmittedPermit() public {
         PermitFill memory f = _permitFill();
         outputToken.mint(address(executor), 9 ether);
         f.token.permit(swapper, address(reactor), 10 ether, f.order.request.deadline, f.v, f.r, f.s);
@@ -1457,45 +1489,28 @@ contract ReactorTest is Test {
         assertEq(outputToken.balanceOf(swapper), 9 ether);
     }
 
-    function testPermitRelayRequiresKeeperExecutorAndCallerGrant() public {
-        PermitFill memory f = _permitFill();
-        vm.expectRevert(IPermitRelay.NotCaller.selector);
-        _fillWithPermit(f);
-        f.order.filler = filler;
-        vm.prank(filler);
-        vm.expectRevert(IPermitRelay.InvalidFiller.selector);
-        _fillWithPermit(f);
-        f.order.filler = address(executor);
-        executor.setCallers(_callers(filler));
-        vm.prank(filler);
-        vm.expectRevert(IExecutor.NotCaller.selector);
-        _fillWithPermit(f);
-        assertEq(f.token.nonces(swapper), 0);
-    }
-
-    function testPermitRelayRejectsWrongTermsAndExpiredPermit() public {
+    function testOptionalPermitPreCallCannotBypassAllowanceOrDeadline() public {
         PermitFill memory f = _permitFill();
         vm.prank(swapper);
-        rwa.approve(address(reactor), 1);
-        f.order.request.amountIn++;
+        rwa.approve(address(reactor), 6 ether);
+        f.r = bytes32(0);
         vm.prank(filler);
-        vm.expectRevert(IPermitRelay.PermitFailed.selector);
-        _fillWithPermit(f);
-        f.order.request.amountIn--;
-        f.order.request.deadline++;
-        vm.prank(filler);
-        vm.expectRevert(IPermitRelay.PermitFailed.selector);
-        _fillWithPermit(f);
-        f.order.request.deadline--;
-        vm.warp(f.order.request.deadline + 1);
-        vm.prank(filler);
-        vm.expectRevert(IPermitRelay.PermitFailed.selector);
+        vm.expectRevert(
+            abi.encodeWithSelector(IERC20Errors.ERC20InsufficientAllowance.selector, address(reactor), 0, 4 ether)
+        );
         _fillWithPermit(f);
         assertEq(f.token.nonces(swapper), 0);
-        assertEq(rwa.allowance(swapper, address(reactor)), 1);
+        assertEq(rwa.allowance(swapper, address(reactor)), 6 ether);
+        assertEq(rwa.balanceOf(swapper), 10 ether);
+        assertFalse(reactor.isUsedNonce(swapper, f.order.request.nonce));
+
+        vm.warp(f.order.request.deadline + 1);
+        vm.prank(filler);
+        vm.expectRevert(IReactor.ExpiredRequest.selector);
+        _fillWithPermit(f);
     }
 
-    function testPermitRelayRollsBackPermitAndBothLegsIfOutputTransferFails() public {
+    function testPermitPreCallRollsBackPermitAndBothLegsIfOutputTransferFails() public {
         PermitFill memory f = _permitFill();
         vm.prank(filler);
         vm.expectRevert(
@@ -1510,8 +1525,6 @@ contract ReactorTest is Test {
     }
 
     function _permitFill() internal returns (PermitFill memory f) {
-        f.relay = new PermitRelay(filler, address(executor), address(reactor));
-        executor.setCallers(_callers(address(f.relay)));
         f.token = new MockPermitToken();
         rwa = f.token;
         adapter.setAccount(vault0, address(rwa), vault0Account);
@@ -1532,12 +1545,29 @@ contract ReactorTest is Test {
     }
 
     function _fillWithPermit(PermitFill memory f) internal {
+        IExecutor.PreCall[] memory preCalls = new IExecutor.PreCall[](1);
+        preCalls[0] = IExecutor.PreCall({
+            target: address(f.token),
+            value: 0,
+            data: abi.encodeCall(
+                ERC20Permit.permit, (swapper, address(reactor), 10 ether, f.order.request.deadline, f.v, f.r, f.s)
+            ),
+            allowFailure: true
+        });
+        _fillWithPreCalls(f.order, preCalls, new IExecutor.Call[](0));
+    }
+
+    function _fillWithPreCalls(
+        IReactor.Order memory order,
+        IExecutor.PreCall[] memory preCalls,
+        IExecutor.Call[] memory calls
+    ) internal {
         IReactor.SwapInput[] memory inputs = new IReactor.SwapInput[](1);
         inputs[0] = _swapInput(vault0, 6 ether, 5 ether);
         IReactor.DiscountSwapInput[] memory discounts = new IReactor.DiscountSwapInput[](1);
         discounts[0] = _discountSwapInput(vault0, 4 ether, 4 ether);
-        bytes memory data = ExecutorCalls.encode(inputs, discounts, new IExecutor.Call[](0));
-        f.relay.fillWithPermit(f.order, _signOrder(f.order), inputs, discounts, data, f.v, f.r, f.s);
+        bytes memory data = ExecutorCalls.encode(inputs, discounts, calls);
+        executor.fillWithPreCalls(order, _signOrder(order), inputs, discounts, data, preCalls);
     }
 
     function _newRecipe(uint256 amountIn, uint256 amountOut)
@@ -1987,6 +2017,23 @@ contract ReentrantNativeRecipient is IExecutor {
         IReactor.SwapInput[] calldata,
         IReactor.DiscountSwapInput[] calldata,
         bytes calldata
+    ) external {}
+
+    function REACTOR() external view returns (address) {
+        return address(_reactor);
+    }
+
+    function supportsPreCalls() external pure returns (bool) {
+        return false;
+    }
+
+    function fillWithPreCalls(
+        IReactor.Order calldata,
+        bytes calldata,
+        IReactor.SwapInput[] calldata,
+        IReactor.DiscountSwapInput[] calldata,
+        bytes calldata,
+        PreCall[] calldata
     ) external {}
 
     function initialize(address, address[] calldata) external {}
