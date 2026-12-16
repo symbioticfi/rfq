@@ -35,20 +35,6 @@ interface IExecutor {
         bytes data;
     }
 
-    /**
-     * @notice Instruction to execute before the Reactor pulls any input.
-     * @param target Call target.
-     * @param value Native value forwarded from the executor balance.
-     * @param data Calldata forwarded to the target.
-     * @param allowFailure Whether to continue if the call reverts.
-     */
-    struct PreCall {
-        address target;
-        uint256 value;
-        bytes data;
-        bool allowFailure;
-    }
-
     /* EVENTS */
 
     /**
@@ -96,28 +82,32 @@ interface IExecutor {
     ) external;
 
     /**
-     * @notice Returns whether this executor implements fillWithPreCalls.
-     * @return True if pre-calls are supported.
+     * @notice Returns whether this executor implements fillWithPermit.
+     * @return True if the executor supports ERC-2612 fills.
      */
-    function supportsPreCalls() external pure returns (bool);
+    function supportsPermit() external pure returns (bool);
 
     /**
-     * @notice Runs caller-supplied calls in order before forwarding a fill into Reactor.
-     * @dev Only trusted callers may supply pre-calls. Return values are ignored.
+     * @notice Attempts an ERC-2612 permit for the exact input amount before forwarding the fill to Reactor.
+     * @dev The permit uses the order deadline. An existing allowance can cover a failed permit.
      * @param order Protocol-authorized order.
      * @param protocolSignature Protocol signature over the order.
      * @param swapInputs Permissioned adapter or connector inputs.
      * @param discountSwapInputs Discount-backed adapter or connector inputs.
      * @param executorData ABI-encoded Call[] to execute during the Reactor callback.
-     * @param preCalls Calls to execute before Reactor.fill.
+     * @param v Recovery identifier of the permit signature.
+     * @param r First scalar of the permit signature.
+     * @param s Second scalar of the permit signature.
      */
-    function fillWithPreCalls(
+    function fillWithPermit(
         IReactor.Order calldata order,
         bytes calldata protocolSignature,
         IReactor.SwapInput[] calldata swapInputs,
         IReactor.DiscountSwapInput[] calldata discountSwapInputs,
         bytes calldata executorData,
-        PreCall[] calldata preCalls
+        uint8 v,
+        bytes32 r,
+        bytes32 s
     ) external;
 
     /**

@@ -21,20 +21,20 @@ This directory contains the core RFQ settlement contracts used by the Symbiotic 
 
 ## Flow
 
-1. The user signs the typed `Request` and approves `Reactor` to spend the input token.
-2. The authorized filler calls `Executor.fill(...)`.
+1. The user signs the typed `Request` and authorizes `Reactor` to spend the input token via an allowance or an ERC-2612 permit.
+2. The authorized filler calls `Executor.fill(...)` for an existing allowance or `Executor.fillWithPermit(...)` for a signed permit.
 3. `Executor` forwards the request into `Reactor`.
 4. `Reactor` validates signatures, checks each LiquidLane adapter against `LIQUID_LANE_ADAPTER_FACTORY`, consumes the request nonce, and transfers every input leg to its registered adapter or connector.
 5. `Executor.execute(...)` runs the supplied calls in order, including adapter swaps, recipe execution and any post-swap calls.
 6. `Reactor` enforces the requested outputs and emits the fill event used by the indexer.
 
-## Optional calls before a fill
+## ERC-2612 permits
 
-`Executor.fillWithPreCalls` takes the five `fill` arguments followed by `PreCall[]`. Each entry supplies a target, native value from the executor balance, calldata and `allowFailure`. The executor runs ordinary calls in order before `Reactor.fill`. It ignores return values, bubbles a required call's revert and continues after an optional call reverts. A failed fill rolls back all pre-calls. Only allowlist trusted keepers because they can call arbitrary targets with the executor's authority.
+`Executor.fillWithPermit` takes the five `fill` arguments followed by the permit signature's `v`, `r` and `s`. The Executor calls the input token's `permit` immediately before `Reactor.fill`. The order supplies the swapper, token, exact input amount and deadline. The spender is the Executor's immutable `REACTOR`.
 
-For ERC-2612, the solver can supply one optional call to the input token's `permit` with the swapper, Reactor spender, exact input amount, order deadline and token signature. Anyone can submit a signed permit before expiry. If it was already submitted, the Reactor still requires sufficient allowance to transfer every leg. A separately created allowance can outlive the deadline.
+Anyone can submit a signed permit before its deadline. If the permit call reverts, the fill can still succeed with enough existing allowance for every leg. A failed fill rolls back a permit submitted in the same transaction. A separately created allowance can outlive the deadline.
 
-Keep using `fill` for ordinary orders. Enable pre-calls only after checking `supportsPreCalls()` and verifying `REACTOR()` on the executor proxy. When upgrading a legacy native executor, include explicit adapter swap calls in `executorData` for both entrypoints. The upgrade preserves caller and owner storage.
+Enable permit fills after checking `supportsPermit()` and verifying `REACTOR()` on the Executor proxy. When upgrading a legacy native Executor, include explicit adapter swap calls in `executorData` for both entrypoints. The upgrade preserves caller and owner storage.
 
 ## RecipeExecutor swaps
 

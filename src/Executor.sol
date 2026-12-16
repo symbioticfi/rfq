@@ -6,9 +6,9 @@ import {IExecutor} from "./interfaces/IExecutor.sol";
 import {IReactor, NATIVE} from "./interfaces/IReactor.sol";
 
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
+import {IERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Permit.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
-import {LowLevelCall} from "@openzeppelin/contracts/utils/LowLevelCall.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
@@ -59,7 +59,7 @@ contract Executor is Initializable, OwnableUpgradeable, IExecutor {
     /* EXTERNAL FUNCTIONS */
 
     /// @inheritdoc IExecutor
-    function supportsPreCalls() external pure returns (bool) {
+    function supportsPermit() external pure returns (bool) {
         return true;
     }
 
@@ -77,20 +77,20 @@ contract Executor is Initializable, OwnableUpgradeable, IExecutor {
     }
 
     /// @inheritdoc IExecutor
-    function fillWithPreCalls(
+    function fillWithPermit(
         IReactor.Order calldata order,
         bytes calldata protocolSignature,
         IReactor.SwapInput[] calldata swapInputs,
         IReactor.DiscountSwapInput[] calldata discountSwapInputs,
-        bytes calldata executorData,
-        PreCall[] calldata preCalls
+        bytes memory executorData,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
     ) public onlyCaller {
-        for (uint256 i; i < preCalls.length; ++i) {
-            PreCall calldata preCall = preCalls[i];
-            if (!LowLevelCall.callNoReturn(preCall.target, preCall.value, preCall.data) && !preCall.allowFailure) {
-                LowLevelCall.bubbleRevert();
-            }
-        }
+        IReactor.Request calldata request = order.request;
+        // Anyone can submit the permit first. Reactor still checks the allowance on every transfer.
+        try IERC20Permit(request.tokenIn).permit(order.swapper, REACTOR, request.amountIn, request.deadline, v, r, s) {}
+            catch {}
 
         IReactor(REACTOR).fill(order, protocolSignature, swapInputs, discountSwapInputs, executorData);
     }
