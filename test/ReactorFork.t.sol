@@ -43,6 +43,8 @@ contract ReactorMainnetForkTest is Test {
         }
 
         vm.createSelectFork(rpcUrl);
+        // Both public test keys model EOAs even if their mainnet addresses have delegated code.
+        vm.etch(protocol, "");
         vm.etch(swapper, "");
 
         adapter = new ForkMockAdapter();
