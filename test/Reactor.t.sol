@@ -1449,7 +1449,6 @@ contract ReactorTest is Test {
     }
 
     function testFillWithPermitFundsBothLegsAndRejectsReplay() public {
-        assertTrue(executor.supportsPermit());
         assertEq(executor.REACTOR(), address(reactor));
         PermitFill memory f = _permitFill();
         assertEq(rwa.allowance(swapper, address(reactor)), 0);
@@ -2000,10 +1999,6 @@ contract ReentrantNativeRecipient is IExecutor {
 
     function REACTOR() external view returns (address) {
         return address(_reactor);
-    }
-
-    function supportsPermit() external pure returns (bool) {
-        return false;
     }
 
     function fillWithPermit(

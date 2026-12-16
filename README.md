@@ -34,7 +34,7 @@ This directory contains the core RFQ settlement contracts used by the Symbiotic 
 
 Anyone can submit a signed permit before its deadline. If the permit call reverts, the fill can still succeed with enough existing allowance for every leg. A failed fill rolls back a permit submitted in the same transaction. A separately created allowance can outlive the deadline.
 
-Enable permit fills after checking `supportsPermit()` and verifying `REACTOR()` on the Executor proxy. When upgrading a legacy native Executor, include explicit adapter swap calls in `executorData` for both entrypoints. The upgrade preserves caller and owner storage.
+Every solver requires an Executor with `fillWithPermit`. Verify the proxy's `REACTOR()` and caller list before restarting the solver. When upgrading a legacy native Executor, include explicit adapter swap calls in `executorData` for both entrypoints. The upgrade preserves caller and owner storage.
 
 ## RecipeExecutor swaps
 

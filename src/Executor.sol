@@ -56,13 +56,6 @@ contract Executor is Initializable, OwnableUpgradeable, IExecutor {
         _;
     }
 
-    /* EXTERNAL FUNCTIONS */
-
-    /// @inheritdoc IExecutor
-    function supportsPermit() external pure returns (bool) {
-        return true;
-    }
-
     /* PUBLIC FUNCTIONS (CALLER) */
 
     /// @inheritdoc IExecutor

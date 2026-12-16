@@ -82,12 +82,6 @@ interface IExecutor {
     ) external;
 
     /**
-     * @notice Returns whether this executor implements fillWithPermit.
-     * @return True if the executor supports ERC-2612 fills.
-     */
-    function supportsPermit() external pure returns (bool);
-
-    /**
      * @notice Attempts an ERC-2612 permit for the exact input amount before forwarding the fill to Reactor.
      * @dev The permit uses the order deadline. An existing allowance can cover a failed permit.
      * @param order Protocol-authorized order.
