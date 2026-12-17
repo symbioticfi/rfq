@@ -12,11 +12,6 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
-/// @notice Permit extension for input tokens that accept opaque wallet signatures.
-interface IERC20PermitBytes {
-    function permit(address owner, address spender, uint256 value, uint256 deadline, bytes calldata signature) external;
-}
-
 /// @title Executor
 /// @notice Caller-gated executor that forwards fills into Reactor and handles execution callbacks.
 /// @dev Deployed behind a transparent proxy; the Reactor address is immutable in the implementation
@@ -88,24 +83,6 @@ contract Executor is Initializable, OwnableUpgradeable, IExecutor {
         IReactor.Request calldata request = order.request;
         // Anyone can submit the permit first. Reactor still checks the allowance on every transfer.
         try IERC20Permit(request.tokenIn).permit(order.swapper, REACTOR, request.amountIn, request.deadline, v, r, s) {}
-            catch {}
-
-        IReactor(REACTOR).fill(order, protocolSignature, swapInputs, discountSwapInputs, executorData);
-    }
-
-    /// @inheritdoc IExecutor
-    function fillWithPermitBytes(
-        IReactor.Order calldata order,
-        bytes calldata protocolSignature,
-        IReactor.SwapInput[] calldata swapInputs,
-        IReactor.DiscountSwapInput[] calldata discountSwapInputs,
-        bytes calldata executorData,
-        bytes calldata permitSignature
-    ) public onlyCaller {
-        IReactor.Request calldata request = order.request;
-        // An ERC-1271 wallet can approve a digest onchain and return an empty signature.
-        try IERC20PermitBytes(request.tokenIn)
-            .permit(order.swapper, REACTOR, request.amountIn, request.deadline, permitSignature) {}
             catch {}
 
         IReactor(REACTOR).fill(order, protocolSignature, swapInputs, discountSwapInputs, executorData);
