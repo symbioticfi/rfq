@@ -6,6 +6,7 @@ import {IExecutor} from "./interfaces/IExecutor.sol";
 import {IReactor, NATIVE} from "./interfaces/IReactor.sol";
 
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
+import {IERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Permit.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
@@ -22,8 +23,8 @@ contract Executor is Initializable, OwnableUpgradeable, IExecutor {
 
     /* IMMUTABLES */
 
-    /// @dev Reactor that is allowed to trigger execution callbacks.
-    address internal immutable REACTOR;
+    /// @inheritdoc IExecutor
+    address public immutable REACTOR;
 
     /* STATE VARIABLES */
 
@@ -65,6 +66,25 @@ contract Executor is Initializable, OwnableUpgradeable, IExecutor {
         IReactor.DiscountSwapInput[] calldata discountSwapInputs,
         bytes calldata executorData
     ) public onlyCaller {
+        IReactor(REACTOR).fill(order, protocolSignature, swapInputs, discountSwapInputs, executorData);
+    }
+
+    /// @inheritdoc IExecutor
+    function fillWithPermit(
+        IReactor.Order calldata order,
+        bytes calldata protocolSignature,
+        IReactor.SwapInput[] calldata swapInputs,
+        IReactor.DiscountSwapInput[] calldata discountSwapInputs,
+        bytes memory executorData,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) public onlyCaller {
+        IReactor.Request calldata request = order.request;
+        // Anyone can submit the permit first. Reactor still checks the allowance on every transfer.
+        try IERC20Permit(request.tokenIn).permit(order.swapper, REACTOR, request.amountIn, request.deadline, v, r, s) {}
+            catch {}
+
         IReactor(REACTOR).fill(order, protocolSignature, swapInputs, discountSwapInputs, executorData);
     }
 

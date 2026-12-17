@@ -21,12 +21,20 @@ This directory contains the core RFQ settlement contracts used by the Symbiotic 
 
 ## Flow
 
-1. The user signs the typed `Request` and approves `Reactor` to spend the input token.
-2. The authorized filler calls `Executor.fill(...)`.
+1. The user signs the typed `Request` and authorizes `Reactor` to spend the input token via an allowance or an ERC-2612 permit.
+2. The authorized filler calls `Executor.fill(...)` for an existing allowance or `Executor.fillWithPermit(...)` for a signed permit.
 3. `Executor` forwards the request into `Reactor`.
 4. `Reactor` validates signatures, checks each LiquidLane adapter against `LIQUID_LANE_ADAPTER_FACTORY`, consumes the request nonce, and transfers every input leg to its registered adapter or connector.
 5. `Executor.execute(...)` runs the supplied calls in order, including adapter swaps, recipe execution and any post-swap calls.
 6. `Reactor` enforces the requested outputs and emits the fill event used by the indexer.
+
+## ERC-2612 permits
+
+`Executor.fillWithPermit` takes the five `fill` arguments followed by the permit signature's `v`, `r` and `s`. The Executor calls the input token's `permit` immediately before `Reactor.fill`. The order supplies the swapper, token, exact input amount and deadline. The spender is the Executor's immutable `REACTOR`.
+
+Anyone can submit a signed permit before its deadline. If the permit call reverts, the fill can still succeed with enough existing allowance for every leg. A failed fill rolls back a permit submitted in the same transaction. A separately created allowance can outlive the deadline.
+
+Every solver requires an Executor with `fillWithPermit`. Verify the proxy's `REACTOR()` and caller list before restarting the solver. When upgrading a legacy native Executor, include explicit adapter swap calls in `executorData` for both entrypoints. The upgrade preserves caller and owner storage.
 
 ## RecipeExecutor swaps
 

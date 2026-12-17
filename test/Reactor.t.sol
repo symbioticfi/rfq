@@ -19,6 +19,7 @@ import {IReactor, NATIVE, ORDER_TYPEHASH, OUTPUT_TYPEHASH, REQUEST_TYPEHASH} fro
 
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {ERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
@@ -31,6 +32,14 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 import {Test} from "forge-std/Test.sol";
 
 contract ReactorTest is Test {
+    struct PermitFill {
+        MockPermitToken token;
+        IReactor.Order order;
+        uint8 v;
+        bytes32 r;
+        bytes32 s;
+    }
+
     bytes32 internal constant DOMAIN_TYPEHASH =
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
     uint256 internal constant NEW_PROTOCOL_PRIVATE_KEY = 0xB0B;
@@ -1399,6 +1408,146 @@ contract ReactorTest is Test {
         assertEq(recipe.account().balance, 1 ether);
     }
 
+    function testFillWithPermitRequiresCallerBeforeCallingToken() public {
+        PermitFill memory f = _permitFill();
+        vm.expectCall(address(f.token), abi.encodeWithSelector(ERC20Permit.permit.selector), 0);
+        vm.expectRevert(IExecutor.NotCaller.selector);
+        _fillWithPermit(f);
+    }
+
+    function testFillWithPermitRejectsMismatchedTerms() public {
+        PermitFill memory f = _permitFill();
+        uint256 deadline = f.order.request.deadline;
+        _signPermit(f, address(executor), 10 ether, deadline);
+        _expectUnfundedPermit(f);
+        _signPermit(f, address(reactor), 10 ether, deadline + 1);
+        _expectUnfundedPermit(f);
+        _signPermit(f, address(reactor), 11 ether, deadline);
+        _expectUnfundedPermit(f);
+    }
+
+    function _expectUnfundedPermit(PermitFill memory f) internal {
+        vm.prank(filler);
+        vm.expectRevert(
+            abi.encodeWithSelector(IERC20Errors.ERC20InsufficientAllowance.selector, address(reactor), 0, 6 ether)
+        );
+        _fillWithPermit(f);
+        assertEq(f.token.nonces(swapper), 0);
+        assertEq(rwa.allowance(swapper, address(reactor)), 0);
+        assertFalse(reactor.isUsedNonce(swapper, f.order.request.nonce));
+    }
+
+    function testFillWithPermitRollsBackOnInvalidOrder() public {
+        PermitFill memory f = _permitFill();
+        f.order.swapperSignature = hex"01";
+        vm.prank(filler);
+        vm.expectRevert(IReactor.InvalidProtocolSignature.selector);
+        _fillWithPermit(f);
+        assertEq(f.token.nonces(swapper), 0);
+        assertEq(rwa.allowance(swapper, address(reactor)), 0);
+        assertEq(rwa.balanceOf(swapper), 10 ether);
+    }
+
+    function testFillWithPermitFundsBothLegsAndRejectsReplay() public {
+        assertEq(executor.REACTOR(), address(reactor));
+        PermitFill memory f = _permitFill();
+        assertEq(rwa.allowance(swapper, address(reactor)), 0);
+        outputToken.mint(address(executor), 9 ether);
+        vm.prank(filler);
+        _fillWithPermit(f);
+        assertEq(adapter.swapCount(), 1);
+        assertEq(adapter.discountSwapCount(), 1);
+        assertEq(rwa.balanceOf(vault0Account), 10 ether);
+        assertEq(rwa.balanceOf(swapper), 0);
+        assertEq(rwa.allowance(swapper, address(reactor)), 0);
+        assertEq(f.token.nonces(swapper), 1);
+        assertEq(outputToken.balanceOf(swapper), 9 ether);
+        assertTrue(reactor.isUsedNonce(swapper, f.order.request.nonce));
+
+        vm.prank(filler);
+        vm.expectRevert(IReactor.NonceUsed.selector);
+        _fillWithPermit(f);
+    }
+
+    function testFillWithPermitToleratesAlreadySubmittedPermit() public {
+        PermitFill memory f = _permitFill();
+        outputToken.mint(address(executor), 9 ether);
+        f.token.permit(swapper, address(reactor), 10 ether, f.order.request.deadline, f.v, f.r, f.s);
+        vm.prank(filler);
+        _fillWithPermit(f);
+        assertEq(f.token.nonces(swapper), 1);
+        assertEq(rwa.allowance(swapper, address(reactor)), 0);
+        assertEq(outputToken.balanceOf(swapper), 9 ether);
+    }
+
+    function testFillWithPermitCannotBypassAllowanceOrDeadline() public {
+        PermitFill memory f = _permitFill();
+        vm.prank(swapper);
+        rwa.approve(address(reactor), 6 ether);
+        f.r = bytes32(0);
+        vm.prank(filler);
+        vm.expectRevert(
+            abi.encodeWithSelector(IERC20Errors.ERC20InsufficientAllowance.selector, address(reactor), 0, 4 ether)
+        );
+        _fillWithPermit(f);
+        assertEq(f.token.nonces(swapper), 0);
+        assertEq(rwa.allowance(swapper, address(reactor)), 6 ether);
+        assertEq(rwa.balanceOf(swapper), 10 ether);
+        assertFalse(reactor.isUsedNonce(swapper, f.order.request.nonce));
+
+        vm.warp(f.order.request.deadline + 1);
+        vm.prank(filler);
+        vm.expectRevert(IReactor.ExpiredRequest.selector);
+        _fillWithPermit(f);
+    }
+
+    function testFillWithPermitRollsBackPermitAndBothLegsIfOutputTransferFails() public {
+        PermitFill memory f = _permitFill();
+        vm.prank(filler);
+        vm.expectRevert(
+            abi.encodeWithSelector(IERC20Errors.ERC20InsufficientBalance.selector, address(executor), 0, 9 ether)
+        );
+        _fillWithPermit(f);
+        assertEq(f.token.nonces(swapper), 0);
+        assertEq(rwa.allowance(swapper, address(reactor)), 0);
+        assertEq(rwa.balanceOf(swapper), 10 ether);
+        assertEq(rwa.balanceOf(vault0Account), 0);
+        assertFalse(reactor.isUsedNonce(swapper, f.order.request.nonce));
+    }
+
+    function _permitFill() internal returns (PermitFill memory f) {
+        f.token = new MockPermitToken();
+        rwa = f.token;
+        adapter.setAccount(vault0, address(rwa), vault0Account);
+        rwa.mint(swapper, 10 ether);
+        f.order = _recipeOrder(10 ether, 9 ether);
+        _signPermit(f, address(reactor), f.order.request.amountIn, f.order.request.deadline);
+    }
+
+    function _signPermit(PermitFill memory f, address spender, uint256 amount, uint256 deadline) internal view {
+        bytes32 permit = keccak256(
+            abi.encode(
+                keccak256("Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)"),
+                swapper,
+                spender,
+                amount,
+                0,
+                deadline
+            )
+        );
+        (f.v, f.r, f.s) =
+            vm.sign(SWAPPER_PRIVATE_KEY, keccak256(abi.encodePacked(hex"1901", f.token.DOMAIN_SEPARATOR(), permit)));
+    }
+
+    function _fillWithPermit(PermitFill memory f) internal {
+        IReactor.SwapInput[] memory inputs = new IReactor.SwapInput[](1);
+        inputs[0] = _swapInput(vault0, 6 ether, 5 ether);
+        IReactor.DiscountSwapInput[] memory discounts = new IReactor.DiscountSwapInput[](1);
+        discounts[0] = _discountSwapInput(vault0, 4 ether, 4 ether);
+        bytes memory data = ExecutorCalls.encode(inputs, discounts, new IExecutor.Call[](0));
+        executor.fillWithPermit(f.order, _signOrder(f.order), inputs, discounts, data, f.v, f.r, f.s);
+    }
+
     function _newRecipe(uint256 amountIn, uint256 amountOut)
         internal
         returns (RecipeRouteBuilder.Recipe memory route, MockRecipeExecutor recipe)
@@ -1777,6 +1926,10 @@ contract MockERC20 is ERC20 {
     }
 }
 
+contract MockPermitToken is MockERC20, ERC20Permit {
+    constructor() MockERC20("RWA", "RWA") ERC20Permit("RWA") {}
+}
+
 contract MockApprovalERC20 is MockERC20 {
     uint256 public approveCalls;
 
@@ -1842,6 +1995,21 @@ contract ReentrantNativeRecipient is IExecutor {
         IReactor.SwapInput[] calldata,
         IReactor.DiscountSwapInput[] calldata,
         bytes calldata
+    ) external {}
+
+    function REACTOR() external view returns (address) {
+        return address(_reactor);
+    }
+
+    function fillWithPermit(
+        IReactor.Order calldata,
+        bytes calldata,
+        IReactor.SwapInput[] calldata,
+        IReactor.DiscountSwapInput[] calldata,
+        bytes memory,
+        uint8,
+        bytes32,
+        bytes32
     ) external {}
 
     function initialize(address, address[] calldata) external {}

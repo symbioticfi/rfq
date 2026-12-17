@@ -53,6 +53,12 @@ interface IExecutor {
     function initialize(address owner, address[] calldata initCallers) external;
 
     /**
+     * @notice Returns the Reactor authorized to pull inputs and trigger execution callbacks.
+     * @return Reactor address.
+     */
+    function REACTOR() external view returns (address);
+
+    /**
      * @notice Returns an allowed caller by index.
      * @param index Caller index.
      * @return caller Caller address.
@@ -73,6 +79,29 @@ interface IExecutor {
         IReactor.SwapInput[] calldata swapInputs,
         IReactor.DiscountSwapInput[] calldata discountSwapInputs,
         bytes calldata executorData
+    ) external;
+
+    /**
+     * @notice Attempts an ERC-2612 permit for the exact input amount before forwarding the fill to Reactor.
+     * @dev The permit uses the order deadline. An existing allowance can cover a failed permit.
+     * @param order Protocol-authorized order.
+     * @param protocolSignature Protocol signature over the order.
+     * @param swapInputs Permissioned adapter or connector inputs.
+     * @param discountSwapInputs Discount-backed adapter or connector inputs.
+     * @param executorData ABI-encoded Call[] to execute during the Reactor callback.
+     * @param v Recovery identifier of the permit signature.
+     * @param r First scalar of the permit signature.
+     * @param s Second scalar of the permit signature.
+     */
+    function fillWithPermit(
+        IReactor.Order calldata order,
+        bytes calldata protocolSignature,
+        IReactor.SwapInput[] calldata swapInputs,
+        IReactor.DiscountSwapInput[] calldata discountSwapInputs,
+        bytes calldata executorData,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
     ) external;
 
     /**
