@@ -105,6 +105,25 @@ interface IExecutor {
     ) external;
 
     /**
+     * @notice Attempts the input token's bytes permit for the exact input amount before forwarding the fill.
+     * @dev Uses the order deadline and Reactor as spender. An existing allowance can cover a failed permit.
+     * @param order Protocol-authorized order.
+     * @param protocolSignature Protocol signature over the order.
+     * @param swapInputs Permissioned adapter or connector inputs.
+     * @param discountSwapInputs Discount-backed adapter or connector inputs.
+     * @param executorData ABI-encoded Call[] to execute during the Reactor callback.
+     * @param permitSignature Wallet signature passed unchanged, including empty bytes for an approved digest.
+     */
+    function fillWithPermitBytes(
+        IReactor.Order calldata order,
+        bytes calldata protocolSignature,
+        IReactor.SwapInput[] calldata swapInputs,
+        IReactor.DiscountSwapInput[] calldata discountSwapInputs,
+        bytes calldata executorData,
+        bytes calldata permitSignature
+    ) external;
+
+    /**
      * @notice Executes the caller-supplied calls during the Reactor callback.
      * @param order Protocol-authorized order.
      * @param swapInputs Funding inputs forwarded by Reactor; execution is defined by executorData.
