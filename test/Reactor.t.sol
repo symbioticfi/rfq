@@ -35,6 +35,7 @@ contract ReactorTest is Test {
     struct PermitFill {
         MockPermitToken token;
         IReactor.Order order;
+        bool full;
         uint8 v;
         bytes32 r;
         bytes32 s;
@@ -1415,6 +1416,22 @@ contract ReactorTest is Test {
         _fillWithPermit(f);
     }
 
+    function testFillWithFullPermitRequiresCallerBeforeCallingToken() public {
+        PermitFill memory f = _permitFill(true);
+        vm.expectCall(address(f.token), abi.encodeWithSelector(ERC20Permit.permit.selector), 0);
+        vm.expectRevert(IExecutor.NotCaller.selector);
+        _fillWithPermit(f);
+    }
+
+    function testFillWithPermitRejectsWrongAmountModeWithoutAllowance() public {
+        PermitFill memory f = _permitFill();
+        f.full = true;
+        _expectUnfundedPermit(f);
+        f.full = false;
+        _signPermit(f, address(reactor), type(uint256).max, f.order.request.deadline);
+        _expectUnfundedPermit(f);
+    }
+
     function testFillWithPermitRejectsMismatchedTerms() public {
         PermitFill memory f = _permitFill();
         uint256 deadline = f.order.request.deadline;
@@ -1469,6 +1486,34 @@ contract ReactorTest is Test {
         _fillWithPermit(f);
     }
 
+    function testFillWithFullPermitTransfersOnlyOrderAmountAndPreservesAllowance() public {
+        PermitFill memory f = _permitFill(true);
+        rwa.mint(swapper, 1 ether);
+        outputToken.mint(address(executor), 9 ether);
+        vm.prank(filler);
+        _fillWithPermit(f);
+        assertEq(rwa.balanceOf(vault0Account), 10 ether);
+        assertEq(rwa.balanceOf(swapper), 1 ether);
+        assertEq(outputToken.balanceOf(swapper), 9 ether);
+        assertEq(f.token.nonces(swapper), 1);
+        assertEq(rwa.allowance(swapper, address(reactor)), type(uint256).max);
+
+        vm.prank(filler);
+        vm.expectRevert(IReactor.NonceUsed.selector);
+        _fillWithPermit(f);
+    }
+
+    function testFillWithFullPermitToleratesAlreadySubmittedPermit() public {
+        PermitFill memory f = _permitFill(true);
+        outputToken.mint(address(executor), 9 ether);
+        f.token.permit(swapper, address(reactor), type(uint256).max, f.order.request.deadline, f.v, f.r, f.s);
+        vm.prank(filler);
+        _fillWithPermit(f);
+        assertEq(f.token.nonces(swapper), 1);
+        assertEq(rwa.allowance(swapper, address(reactor)), type(uint256).max);
+        assertEq(outputToken.balanceOf(swapper), 9 ether);
+    }
+
     function testFillWithPermitToleratesAlreadySubmittedPermit() public {
         PermitFill memory f = _permitFill();
         outputToken.mint(address(executor), 9 ether);
@@ -1515,13 +1560,18 @@ contract ReactorTest is Test {
         assertFalse(reactor.isUsedNonce(swapper, f.order.request.nonce));
     }
 
-    function _permitFill() internal returns (PermitFill memory f) {
+    function _permitFill() internal returns (PermitFill memory) {
+        return _permitFill(false);
+    }
+
+    function _permitFill(bool full) internal returns (PermitFill memory f) {
+        f.full = full;
         f.token = new MockPermitToken();
         rwa = f.token;
         adapter.setAccount(vault0, address(rwa), vault0Account);
         rwa.mint(swapper, 10 ether);
         f.order = _recipeOrder(10 ether, 9 ether);
-        _signPermit(f, address(reactor), f.order.request.amountIn, f.order.request.deadline);
+        _signPermit(f, address(reactor), full ? type(uint256).max : f.order.request.amountIn, f.order.request.deadline);
     }
 
     function _signPermit(PermitFill memory f, address spender, uint256 amount, uint256 deadline) internal view {
@@ -1545,7 +1595,11 @@ contract ReactorTest is Test {
         IReactor.DiscountSwapInput[] memory discounts = new IReactor.DiscountSwapInput[](1);
         discounts[0] = _discountSwapInput(vault0, 4 ether, 4 ether);
         bytes memory data = ExecutorCalls.encode(inputs, discounts, new IExecutor.Call[](0));
-        executor.fillWithPermit(f.order, _signOrder(f.order), inputs, discounts, data, f.v, f.r, f.s);
+        if (f.full) {
+            executor.fillWithFullPermit(f.order, _signOrder(f.order), inputs, discounts, data, f.v, f.r, f.s);
+        } else {
+            executor.fillWithPermit(f.order, _signOrder(f.order), inputs, discounts, data, f.v, f.r, f.s);
+        }
     }
 
     function _newRecipe(uint256 amountIn, uint256 amountOut)
@@ -2002,6 +2056,17 @@ contract ReentrantNativeRecipient is IExecutor {
     }
 
     function fillWithPermit(
+        IReactor.Order calldata,
+        bytes calldata,
+        IReactor.SwapInput[] calldata,
+        IReactor.DiscountSwapInput[] calldata,
+        bytes memory,
+        uint8,
+        bytes32,
+        bytes32
+    ) external {}
+
+    function fillWithFullPermit(
         IReactor.Order calldata,
         bytes calldata,
         IReactor.SwapInput[] calldata,

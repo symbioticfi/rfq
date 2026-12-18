@@ -80,12 +80,21 @@ contract Executor is Initializable, OwnableUpgradeable, IExecutor {
         bytes32 r,
         bytes32 s
     ) public onlyCaller {
-        IReactor.Request calldata request = order.request;
-        // Anyone can submit the permit first. Reactor still checks the allowance on every transfer.
-        try IERC20Permit(request.tokenIn).permit(order.swapper, REACTOR, request.amountIn, request.deadline, v, r, s) {}
-            catch {}
+        _fillWithPermit(order, protocolSignature, swapInputs, discountSwapInputs, executorData, false, v, r, s);
+    }
 
-        IReactor(REACTOR).fill(order, protocolSignature, swapInputs, discountSwapInputs, executorData);
+    /// @inheritdoc IExecutor
+    function fillWithFullPermit(
+        IReactor.Order calldata order,
+        bytes calldata protocolSignature,
+        IReactor.SwapInput[] calldata swapInputs,
+        IReactor.DiscountSwapInput[] calldata discountSwapInputs,
+        bytes memory executorData,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) public onlyCaller {
+        _fillWithPermit(order, protocolSignature, swapInputs, discountSwapInputs, executorData, true, v, r, s);
     }
 
     /// @inheritdoc IExecutor
@@ -127,6 +136,25 @@ contract Executor is Initializable, OwnableUpgradeable, IExecutor {
     }
 
     /* INTERNAL FUNCTIONS */
+
+    function _fillWithPermit(
+        IReactor.Order calldata order,
+        bytes calldata protocolSignature,
+        IReactor.SwapInput[] calldata swapInputs,
+        IReactor.DiscountSwapInput[] calldata discountSwapInputs,
+        bytes memory executorData,
+        bool full,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) internal {
+        IReactor.Request calldata request = order.request;
+        uint256 amount = full ? type(uint256).max : request.amountIn;
+        // Anyone can submit the permit first. Reactor still checks the allowance on every transfer.
+        try IERC20Permit(request.tokenIn).permit(order.swapper, REACTOR, amount, request.deadline, v, r, s) {} catch {}
+
+        IReactor(REACTOR).fill(order, protocolSignature, swapInputs, discountSwapInputs, executorData);
+    }
 
     /// @dev Returns whether `caller` can invoke the fill entrypoint.
     function _isCaller(address caller) internal view returns (bool) {
