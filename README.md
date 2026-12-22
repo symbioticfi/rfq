@@ -6,6 +6,8 @@ This directory contains the core RFQ settlement contracts used by the Symbiotic 
 - `Executor.sol` is an example role-gated execution surface that calls the Reactor, runs a caller-supplied list of calls and approves output transfers back to the Reactor.
 - `LiquidLaneLifiExecutor.sol` runs caller-supplied calls after receiving input, then fills and attests the LI.FI output mandate.
 - `LiquidLaneUniswapXExecutor.sol` runs caller-supplied calls after receiving input and authorizes the Reactor to settle outputs.
+- `MorphoReactor.sol` repays a Morpho loan by selling its collateral, on an order signed by the borrower. Borrowers authorize it on Morpho, so it has no owner and makes no caller-supplied calls.
+- `LiquidLaneMorphoExecutor.sol` is the solver's contract that fills `MorphoReactor` orders: it receives the collateral, sells it with the supplied calls and pays the loan token.
 - `SymbioticOevSolver.sol` liquidates Morpho positions using either its native Liquid Lane exit or signed calls, including Merkle recipes. Actual repayment and profit checks gate bid payment.
 
 > [!NOTE]
@@ -18,6 +20,8 @@ This directory contains the core RFQ settlement contracts used by the Symbiotic 
 - [Executor.sol](src/Executor.sol)
 - [LiquidLaneLifiExecutor.sol](src/lifi/LiquidLaneLifiExecutor.sol)
 - [LiquidLaneUniswapXExecutor.sol](src/uniswapx/LiquidLaneUniswapXExecutor.sol)
+- [MorphoReactor.sol](src/morpho/MorphoReactor.sol)
+- [LiquidLaneMorphoExecutor.sol](src/morpho/LiquidLaneMorphoExecutor.sol)
 
 ## Flow
 
