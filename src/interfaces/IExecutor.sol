@@ -4,12 +4,23 @@ pragma solidity ^0.8.0;
 
 import {IReactor} from "./IReactor.sol";
 
+/* EIP-712 typehash for Executor calls. */
+bytes32 constant CALL_TYPEHASH = keccak256("Call(address target,uint256 value,bytes data)");
+/* EIP-712 typehash for call lists that an allowed caller signs. */
+bytes32 constant EXECUTE_TYPEHASH =
+    keccak256("Execute(Call[] calls,uint256 deadline)" "Call(address target,uint256 value,bytes data)");
+
 /**
  * @title IExecutor
  * @notice Interface for caller-gated executor contracts used by the Reactor.
  */
 interface IExecutor {
     /* ERRORS */
+
+    /**
+     * @notice Raised when the signature deadline has passed.
+     */
+    error ExpiredSignature();
 
     /**
      * @notice Raised when the caller is not in the allowed caller list.
@@ -103,6 +114,16 @@ interface IExecutor {
         bytes32 r,
         bytes32 s
     ) external;
+
+    /**
+     * @notice Executes calls that an allowed caller signed, for anyone.
+     * @dev The EIP-712 domain is ("Executor", "1"). Only the deadline limits a replay, so the signed calls have to
+     * include one that cannot run twice, such as a Reactor fill.
+     * @param calls Calls to execute in order.
+     * @param deadline Last timestamp at which the calls can be executed.
+     * @param signature Signature over the calls and the deadline by an EOA in the caller list.
+     */
+    function executeWithSignature(Call[] calldata calls, uint256 deadline, bytes calldata signature) external;
 
     /**
      * @notice Executes the caller-supplied calls during the Reactor callback.

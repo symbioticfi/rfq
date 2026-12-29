@@ -13,7 +13,7 @@ import {
 import {Executor} from "../src/Executor.sol";
 import {ExecutorCalls} from "./utils/ExecutorCalls.sol";
 import {Reactor} from "../src/Reactor.sol";
-import {IExecutor} from "../src/interfaces/IExecutor.sol";
+import {CALL_TYPEHASH, EXECUTE_TYPEHASH, IExecutor} from "../src/interfaces/IExecutor.sol";
 import {ILiquidLaneAdapter} from "../src/interfaces/ILiquidLaneAdapter.sol";
 import {IReactor, NATIVE, ORDER_TYPEHASH, OUTPUT_TYPEHASH, REQUEST_TYPEHASH} from "../src/interfaces/IReactor.sol";
 
@@ -57,6 +57,7 @@ contract ReactorTest is Test {
     address internal vault1Account = makeAddr("vault1Account");
     address internal proxyAdminOwner = makeAddr("proxyAdminOwner");
 
+    address internal payer = makeAddr("payer");
     MockAdapter internal adapter;
     MockAdapter internal secondaryAdapter;
     MockAdapterFactory internal adapterFactory;
@@ -1515,6 +1516,107 @@ contract ReactorTest is Test {
         assertFalse(reactor.isUsedNonce(swapper, f.order.request.nonce));
     }
 
+    function testExecuteWithSignatureLetsAnyoneRunSignedCalls() public {
+        (IExecutor.Call[] memory calls, uint256 deadline) = _saleCalls();
+        bytes memory signature = _signCalls(calls, deadline, address(executor), PROTOCOL_PRIVATE_KEY);
+        vm.prank(makeAddr("anyone"));
+        executor.executeWithSignature(calls, deadline, signature);
+        assertEq(rwa.balanceOf(payer), 0);
+        assertEq(rwa.balanceOf(vault0Account), 10 ether);
+        assertEq(outputToken.balanceOf(swapper), 9 ether);
+
+        rwa.mint(payer, 10 ether);
+        vm.expectRevert(IReactor.NonceUsed.selector);
+        executor.executeWithSignature(calls, deadline, signature);
+        assertEq(rwa.balanceOf(payer), 10 ether);
+    }
+
+    function testExecuteWithSignatureRejectsForeignAlteredAndExpiredCalls() public {
+        (IExecutor.Call[] memory calls, uint256 deadline) = _saleCalls();
+        bytes memory signature = _signCalls(calls, deadline, address(executor), PROTOCOL_PRIVATE_KEY);
+        _rejectCalls(calls, deadline, _signCalls(calls, deadline, address(executor), SWAPPER_PRIVATE_KEY));
+        _rejectCalls(calls, deadline, _signCalls(calls, deadline, makeAddr("other"), PROTOCOL_PRIVATE_KEY));
+        _rejectCalls(calls, deadline + 1, signature);
+
+        calls[0].target = address(outputToken);
+        _rejectCalls(calls, deadline, signature);
+        calls[0].target = address(rwa);
+        calls[0].value = 1;
+        _rejectCalls(calls, deadline, signature);
+        calls[0].value = 0;
+        calls[0].data[calls[0].data.length - 1] ^= 0x01;
+        _rejectCalls(calls, deadline, signature);
+        calls[0].data[calls[0].data.length - 1] ^= 0x01;
+
+        IExecutor.Call[] memory fillOnly = new IExecutor.Call[](1);
+        fillOnly[0] = calls[1];
+        _rejectCalls(fillOnly, deadline, signature);
+        (calls[0], calls[1]) = (calls[1], calls[0]);
+        _rejectCalls(calls, deadline, signature);
+        (calls[0], calls[1]) = (calls[1], calls[0]);
+
+        executor.setCallers(_callers(filler));
+        _rejectCalls(calls, deadline, signature);
+        executor.setCallers(_callers(protocol));
+
+        vm.chainId(block.chainid + 1);
+        _rejectCalls(calls, deadline, signature);
+        vm.chainId(block.chainid - 1);
+
+        vm.warp(deadline + 1);
+        vm.expectRevert(IExecutor.ExpiredSignature.selector);
+        executor.executeWithSignature(calls, deadline, signature);
+
+        vm.warp(deadline);
+        executor.executeWithSignature(calls, deadline, signature);
+    }
+
+    function _rejectCalls(IExecutor.Call[] memory calls, uint256 deadline, bytes memory signature) internal {
+        vm.expectRevert(IExecutor.NotCaller.selector);
+        executor.executeWithSignature(calls, deadline, signature);
+    }
+
+    /// @dev Moves the payer's 10 rwa to the swapper and fills an order that sells them for 9.
+    function _saleCalls() internal returns (IExecutor.Call[] memory calls, uint256 deadline) {
+        deal(address(rwa), payer, 10 ether);
+        vm.prank(payer);
+        rwa.approve(address(executor), type(uint256).max);
+        deal(address(outputToken), address(executor), 9 ether);
+        executor.setCallers(_callers(protocol));
+
+        IReactor.SwapInput[] memory inputs = new IReactor.SwapInput[](1);
+        inputs[0] = _swapInput(vault0, 10 ether, 9 ether);
+        IReactor.DiscountSwapInput[] memory discounts = new IReactor.DiscountSwapInput[](0);
+        IReactor.Order memory order = _recipeOrder(10 ether, 9 ether);
+        deadline = order.request.deadline;
+        bytes memory executorData = ExecutorCalls.encode(inputs, discounts, new IExecutor.Call[](0));
+
+        calls = new IExecutor.Call[](2);
+        calls[0] = IExecutor.Call(address(rwa), 0, abi.encodeCall(IERC20.transferFrom, (payer, swapper, 10 ether)));
+        // The Reactor's fill has the same selector.
+        calls[1] = IExecutor.Call(
+            address(reactor),
+            0,
+            abi.encodeCall(IExecutor.fill, (order, _signOrder(order), inputs, discounts, executorData))
+        );
+    }
+
+    function _signCalls(IExecutor.Call[] memory calls, uint256 deadline, address executor_, uint256 privateKey)
+        internal
+        view
+        returns (bytes memory)
+    {
+        bytes32[] memory hashes = new bytes32[](calls.length);
+        for (uint256 i; i < calls.length; ++i) {
+            hashes[i] = keccak256(abi.encode(CALL_TYPEHASH, calls[i].target, calls[i].value, keccak256(calls[i].data)));
+        }
+        bytes32 domain =
+            keccak256(abi.encode(DOMAIN_TYPEHASH, keccak256("Executor"), keccak256("1"), block.chainid, executor_));
+        bytes32 hash = keccak256(abi.encode(EXECUTE_TYPEHASH, keccak256(abi.encodePacked(hashes)), deadline));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(privateKey, keccak256(abi.encodePacked(hex"1901", domain, hash)));
+        return abi.encodePacked(r, s, v);
+    }
+
     function _permitFill() internal returns (PermitFill memory f) {
         f.token = new MockPermitToken();
         rwa = f.token;
@@ -1977,6 +2079,8 @@ contract ReentrantNativeRecipient is IExecutor {
     function setReentry(bytes memory reentryCalldata) public {
         _reentryCalldata = reentryCalldata;
     }
+
+    function executeWithSignature(Call[] calldata, uint256, bytes calldata) external {}
 
     function execute(
         IReactor.Order calldata,
