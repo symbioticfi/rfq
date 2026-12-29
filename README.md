@@ -36,6 +36,10 @@ Anyone can submit a signed permit before its deadline. If the permit call revert
 
 Every solver requires an Executor with `fillWithPermit`. Verify the proxy's `REACTOR()` and caller list before restarting the solver. When upgrading a legacy native Executor, include explicit adapter swap calls in `executorData` for both entrypoints. The upgrade preserves caller and owner storage.
 
+## Signed calls
+
+`Executor.executeWithSignature` lets anyone run a list of calls that an allowed caller signed before its deadline, for example a borrower who sells loan collateral inside Morpho's leverage bundles. That list has two calls: 0x's AllowanceHolder moves the collateral from the bundles to the order's swapper, and the Reactor runs the fill. If one call fails, all of them revert. The Executor itself does not stop a replay before the deadline, so sign only lists with a call that cannot run twice, such as a Reactor fill. The signer must be an EOA in the caller list, and `setCallers` revokes its signatures at once.
+
 ## RecipeExecutor swaps
 
 Each generic call contains `target`, `value` and ABI-encoded `data`. The executors run them in order without adapter-version checks or implicit swap dispatch.
